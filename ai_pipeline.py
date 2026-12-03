@@ -187,18 +187,6 @@ DISAMBIGUATION_SCHEMA = {
                             "required": ["key", "value"],
                         },
                     },
-                    "unmapped_attributes": {
-                        "type": "ARRAY",
-                        "items": {
-                            "type": "OBJECT",
-                            "properties": {
-                                "heard_key": {"type": "STRING"},
-                                "heard_value": {"type": "STRING"},
-                                "reason": {"type": "STRING"},
-                            },
-                            "required": ["heard_key", "heard_value", "reason"],
-                        },
-                    },
                     "reasoning": {"type": "STRING"},
                 },
                 "required": [
@@ -206,7 +194,6 @@ DISAMBIGUATION_SCHEMA = {
                     "status",
                     "product_id",
                     "attributes_to_save",
-                    "unmapped_attributes",
                     "reasoning",
                 ],
             },
@@ -233,19 +220,17 @@ PRODUCT MATCHING
   products table here.
 
 DATABASE ATTRIBUTES
-- Use the selected candidate's db_attributes as the allowed keys and values.
-- Read the spoken_transcript and product_reference for words that describe an attribute.
-  For example, if "black" is spoken and the product allows color=["blue","black",...],
-  return {"key":"color","value":"black"}.
-- Return the key and the value exactly as they are written in db_attributes, never a synonym
-  or a different spelling. Map by meaning only to reach that exact spelling: "colour" maps to
-  "color", and "blu" maps to "blue" only if "blue" is allowed for that product.
-- Words that are part of the product's identity (brand, model number, the product type in its
-  name) are not attributes.
-- Skip any attribute that was not spoken. Do not copy an allowed value just because it exists
-  in the database.
-- If a spoken word clearly describes an attribute but matches no allowed value, put it in
-  unmapped_attributes and set status to "needs_review".
+- When a candidate clearly matches, inspect that candidate's db_attributes.
+- Compare the spoken_transcript and product_reference with the candidate's available
+  attribute keys and values.
+- Add an entry to attributes_to_save only when the attribute was spoken and its value is
+  available for the selected candidate.
+- Return attribute keys and values exactly as written in db_attributes. Do not invent new
+  attribute keys, values, synonyms, or extra output fields.
+- Words that are part of the product's identity (brand, model number, or product type) are not
+  attributes.
+- If an attribute is unclear or unavailable for the selected candidate, leave it out of
+  attributes_to_save.
 - Do not change quantity, unit, price, customer information, or SQL.
 """
 

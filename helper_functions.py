@@ -87,15 +87,23 @@ def find_product_candidates(product_reference, catalog_df):
     ].to_dict(orient="records")
 
 
+def format_customer_error(exc):
+    """Create a short, useful review reason for a customer-level exception."""
+    detail = str(exc).strip()
+    first_line = detail.splitlines()[0][:150] if detail else "no details"
+    return f"customer_processing_error: {type(exc).__name__}: {first_line}"
+
+
 def pricing_and_discounts(customer_obj, pricing_lookup):
     # 1. Calculate base quantity, unit price, and cost for each item
     priced_lines = []
     customer_type = customer_obj.get("customer_type")
-    customer_items = customer_obj.get("items", [])
+    customer_items = customer_obj.get("items") or {}
+    if isinstance(customer_items, dict):
+        customer_items = customer_items.values()
 
     for item in customer_items:
-        ai_decision = item.get("ai_decision", {})
-        product_id = ai_decision.get("product_id")
+        product_id = item.get("product_id")
         product_pricing = pricing_lookup[product_id]
         package_qty_in_base = product_pricing["package_qty_in_base"]
 
@@ -127,8 +135,7 @@ def pricing_and_discounts(customer_obj, pricing_lookup):
                 else product_pricing["full_price"]
             )
 
-        attributes_to_save = ai_decision.get("attributes_to_save", [])
-        variant_dict = {attr["key"]: attr["value"] for attr in attributes_to_save}
+        variant_dict = item.get("attributes") or {}
 
         priced_lines.append({
             "product_id": product_id,

@@ -7,6 +7,7 @@ from helper_functions import (
     find_product_candidates,
     pricing_and_discounts,
     keyword_tokenization,
+    format_customer_error,
 )
 from ai_pipeline import extract_orders_from_audio, disambiguate_items_with_ai
 from db import (
@@ -23,7 +24,6 @@ def send_customer_to_review(
     customer,
     review_reason,
     raw_transcript,
-    audio_source,
     file_id,
     extracted_order,
 ):
@@ -33,17 +33,9 @@ def send_customer_to_review(
         customer_obj=customer,
         review_reason=review_reason,
         raw_transcript=raw_transcript,
-        audio_source=audio_source,
         file_id=file_id,
         extracted_order=extracted_order,
     )
-
-
-def format_customer_error(exc):
-    """Create a short, useful review reason for a customer-level exception."""
-    detail = str(exc).strip()
-    first_line = detail.splitlines()[0][:150] if detail else "no details"
-    return f"customer_processing_error: {type(exc).__name__}: {first_line}"
 
 
 def final_pipeline(recording):
@@ -117,7 +109,22 @@ def final_pipeline(recording):
         customer_type = customer.get("customer_type")
         order_start_time = customer.get("order_start_time")
         invoice_request = customer.get("invoice_request")
-        customer_items = customer.get("items", [])
+        extracted_items = customer.get("items") or []
+
+        if isinstance(extracted_items, list):
+            customer_items = {
+                str(item_number): item
+                for item_number, item in enumerate(extracted_items, start=1)
+            }
+        elif isinstance(extracted_items, dict):
+            customer_items = {
+                str(item_number): item
+                for item_number, item in extracted_items.items()
+            }
+        else:
+            customer_items = {}
+
+        customer["items"] = customer_items
 
         if raw_customer_label:
             customer_label = raw_customer_label.strip()
@@ -132,12 +139,19 @@ def final_pipeline(recording):
         # 1. Shortlist database candidates for each item in this customer's order.
         candidate_batch = []
         try:
-            item_index = 1
-            for item in customer_items:
+            for position, (item_number, item) in enumerate(
+                customer_items.items(),
+                start=1,
+            ):
                 spoken_phrase_transcript = item.get("spoken_phrase_transcript")
                 product_reference = item.get("product_reference")
-                item_local_id = item_index
-                item_index += 1
+
+                try:
+                    item_local_id = int(
+                        item.get("item_local_id", item_number)
+                    )
+                except (TypeError, ValueError):
+                    item_local_id = position
 
                 item["item_local_id"] = item_local_id
                 candidates = find_product_candidates(product_reference, catalog_matching_df)
@@ -153,7 +167,6 @@ def final_pipeline(recording):
                 customer=customer,
                 review_reason=format_customer_error(exc),
                 raw_transcript=raw_transcript,
-                audio_source=file_path,
                 file_id=file_id,
                 extracted_order=extracted_order,
             )
@@ -189,23 +202,30 @@ def final_pipeline(recording):
                 decision["item_id"]: decision
                 for decision in decisions
             }
-            for item in customer_items:
+            for item in customer_items.values():
                 current_item_id = item["item_local_id"]
-                item["ai_decision"] = decisions_by_item_id.get(current_item_id, {})
+                decision = decisions_by_item_id.get(current_item_id, {})
+
+                item["item_id"] = decision.get("item_id")
+                item["product_id"] = decision.get("product_id") or ""
+                item["attributes"] = {
+                    attribute["key"]: attribute["value"]
+                    for attribute in decision.get("attributes_to_save") or []
+                }
+                item["ai_reasoning"] = decision.get("reasoning", "")
 
             if not customer_items:
                 raise ValueError("customer has no items")
 
             requires_review = any(
-                item["ai_decision"].get("status") != "matched"
-                for item in customer_items
+                not item.get("product_id")
+                for item in customer_items.values()
             )
         except Exception as exc:
             send_customer_to_review(
                 customer=customer,
                 review_reason=format_customer_error(exc),
                 raw_transcript=raw_transcript,
-                audio_source=file_path,
                 file_id=file_id,
                 extracted_order=extracted_order,
             )
@@ -216,7 +236,6 @@ def final_pipeline(recording):
                 customer=customer,
                 review_reason="product_could_not_match",
                 raw_transcript=raw_transcript,
-                audio_source=file_path,
                 file_id=file_id,
                 extracted_order=extracted_order,
             )
@@ -244,7 +263,6 @@ def final_pipeline(recording):
                 customer=customer,
                 review_reason=format_customer_error(exc),
                 raw_transcript=raw_transcript,
-                audio_source=file_path,
                 file_id=file_id,
                 extracted_order=extracted_order,
             )

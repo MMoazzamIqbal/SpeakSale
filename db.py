@@ -3,7 +3,7 @@ import json
 import os
 import pandas as pd
 from psycopg2.errors import UniqueViolation
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 
 
 db_engine = create_engine(os.environ["SHOP_DB_URL"])
@@ -104,6 +104,23 @@ def get_recording(file_id):
         "extracted_json": row[7],
         "processed_at": row[8],
     }
+
+
+def get_waiting_ids():
+    """Return recordings that still need processing."""
+    with db_engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                """
+                SELECT file_id
+                FROM recordings
+                WHERE status IS DISTINCT FROM 'processed'
+                  AND status IS DISTINCT FROM 'no_customers'
+                ORDER BY recorded_at ASC NULLS LAST, file_id ASC
+                """
+            )
+        ).fetchall()
+    return [row[0] for row in rows]
 
 
 def append_recording_issue(file_id, problem_type, error_message, status=None):
@@ -225,7 +242,6 @@ def queue_customer_for_review(
     customer_obj,
     review_reason,
     raw_transcript,
-    audio_source,
     status="pending",
     file_id=None,
     extracted_order=None,
@@ -234,22 +250,37 @@ def queue_customer_for_review(
     review_payload = {
         "customer": customer_obj,
         "raw_transcript": raw_transcript,
-        "audio_source": audio_source,
     }
+    initial_error_log = [
+        {
+            "at": dt.datetime.now().astimezone().isoformat(),
+            "message": review_reason,
+        }
+    ]
 
     conn = db_engine.raw_connection()
     try:
         with conn.cursor() as cursor:
             cursor.execute(
                 """
-                INSERT INTO pending_customers (status, problem, customer, resolved_at, resolved_sale_id)
-                VALUES (%s, %s, %s::jsonb, %s, %s)
+                INSERT INTO pending_customers (
+                    status,
+                    problem,
+                    customer,
+                    error_log,
+                    file_id,
+                    resolved_at,
+                    resolved_sale_id
+                )
+                VALUES (%s, %s, %s::jsonb, %s::jsonb, %s, %s, %s)
                 RETURNING pending_id
                 """,
                 (
                     status,
                     review_reason,
                     json.dumps(review_payload, ensure_ascii=False, default=str),
+                    json.dumps(initial_error_log, ensure_ascii=False),
+                    file_id,
                     None,
                     None,
                 ),
@@ -276,18 +307,33 @@ def queue_customer_for_review(
     finally:
         conn.close()
 
-    print(f"{customer_obj.get('customer_label')} sent for review [Reason: {review_reason}]")
+    print()
+    print(
+        f"[Pending Review] pending_id={pending_id} | "
+        f"{customer_obj.get('customer_label')} sent for review "
+        f"[Reason: {review_reason}]"
+    )
+    print()
     return pending_id
 
 
-def insert_sale_with_items(sale_row, sale_item_rows, file_id=None, extracted_order=None):
+def insert_sale_with_items(
+    sale_row,
+    sale_item_rows,
+    file_id=None,
+    extracted_order=None,
+    conn=None,
+):
     """Insert one sale and all its items in one transaction."""
     file_id = sale_row.get("file_id")
 
     if file_id is not None:
         file_id = int(file_id)
 
-    conn = db_engine.raw_connection()
+    owns_conn = conn is None
+    if owns_conn:
+        conn = db_engine.raw_connection()
+
     try:
         with conn.cursor() as cursor:
             cursor.execute(
@@ -343,12 +389,14 @@ def insert_sale_with_items(sale_row, sale_item_rows, file_id=None, extracted_ord
                     ),
                 )
 
-        conn.commit()
+        if owns_conn:
+            conn.commit()
         return sale_id
     except Exception:
-        conn.rollback()
+        if owns_conn:
+            conn.rollback()
         raise
     finally:
-        conn.close()
-
+        if owns_conn:
+            conn.close()
 
