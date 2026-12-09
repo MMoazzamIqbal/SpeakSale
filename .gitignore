@@ -222,6 +222,8 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
+.env
+
 # Audio files
 *.m4a
 *.wav

@@ -1,107 +1,88 @@
 -- SpeakSale database schema (PostgreSQL)
--- Readable version of the structure; no data. Run it on an empty database to recreate the tables.
+-- Run on an empty database. Tables are in dependency order.
+-- Stock tracking (stock_movements, current_stock) is not included yet.
 
--- ---------------------------------------------------------------
--- Catalog
--- ---------------------------------------------------------------
+
+-- Catalog ------------------------------------------------------------
+
 CREATE TABLE categories (
-    category_id  serial PRIMARY KEY,
-    name         text NOT NULL UNIQUE
+    category_id  SERIAL PRIMARY KEY,
+    name         TEXT NOT NULL UNIQUE
 );
 
 CREATE TABLE subcategories (
-    subcategory_id  serial PRIMARY KEY,
-    category_id     integer NOT NULL REFERENCES categories(category_id),
-    name            text NOT NULL,
+    subcategory_id  SERIAL PRIMARY KEY,
+    category_id     INTEGER NOT NULL REFERENCES categories (category_id),
+    name            TEXT NOT NULL,
     UNIQUE (category_id, name)
 );
 
 CREATE TABLE products (
-    product_id           text PRIMARY KEY,
-    name                 text NOT NULL,
-    subcategory_id       integer REFERENCES subcategories(subcategory_id),
-    brand                text,
-    base_unit            text NOT NULL DEFAULT 'piece',     -- every price and cost is per base unit
-    full_price           numeric(10,2),
-    wholesale_price      numeric(10,2),
-    attributes           jsonb NOT NULL DEFAULT '{}',        -- allowed keys and values, e.g. {"color": ["black", "blue"]}
-    is_active            boolean NOT NULL DEFAULT true,
-    alias                text[],                             -- other names customers use for the product
-    current_cost_price   numeric,
-    package_qty_in_base  integer,                            -- how many base units in one package (box, packet...)
-    package_unit         text                                -- the package word: box, packet, dozen...
+    product_id           TEXT PRIMARY KEY,
+    name                 TEXT NOT NULL,
+    subcategory_id       INTEGER NOT NULL REFERENCES subcategories (subcategory_id),
+    brand                TEXT,
+    base_unit            TEXT NOT NULL DEFAULT 'piece',
+    full_price           NUMERIC NOT NULL,
+    wholesale_price      NUMERIC NOT NULL,
+    attributes           JSONB NOT NULL DEFAULT '{}'::jsonb,
+    is_active            BOOLEAN NOT NULL DEFAULT TRUE,
+    alias                TEXT[],
+    current_cost_price   NUMERIC NOT NULL,
+    package_qty_in_base  INTEGER NOT NULL,
+    package_unit         TEXT
 );
 
--- ---------------------------------------------------------------
--- Sales
--- ---------------------------------------------------------------
+
+-- Recordings ---------------------------------------------------------
+
+CREATE TABLE recordings (
+    file_id           SERIAL PRIMARY KEY,
+    file_path         TEXT NOT NULL UNIQUE,
+    recorded_at       TIMESTAMPTZ NOT NULL,
+    status            TEXT DEFAULT 'received',
+    duration_seconds  NUMERIC,
+    issue             TEXT,
+    raw_transcript    TEXT,
+    error_log         JSONB NOT NULL DEFAULT '[]'::jsonb,
+    processed_at      TIMESTAMPTZ,
+    extracted_json    JSONB
+);
+
+
+-- Sales --------------------------------------------------------------
+
 CREATE TABLE sales (
-    sale_id         serial PRIMARY KEY,
-    sold_at         timestamptz NOT NULL DEFAULT now(),
-    customer_type   text NOT NULL
+    sale_id         SERIAL PRIMARY KEY,
+    sold_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    customer_type   TEXT NOT NULL
                     CHECK (customer_type IN ('walk-in', 'wholesaler', 'regular', 'loyal')),
-    raw_transcript  text,
-    customer_label  text,
-    file_source     text,                                    -- path of the recording the sale came from
-    file_id         integer                                  -- recording that produced the sale
+    customer_label  TEXT,
+    file_id         INTEGER REFERENCES recordings (file_id)
 );
 
 CREATE TABLE sale_items (
-    sale_id             integer NOT NULL REFERENCES sales(sale_id),
-    product_id          text REFERENCES products(product_id),
-    quantity            numeric NOT NULL CHECK (quantity > 0),   -- in base units (pieces)
-    unit                text NOT NULL,
-    unit_price          numeric(10,2),                           -- final price per base unit, after any discount
-    price_source        text,                                    -- where the price came from: spoken, db...
-    discount_pct        numeric(5,2) NOT NULL DEFAULT 0,         -- derived from retail full_price
-    cost_price_at_sale  numeric(10,2),
-    variant             jsonb                                    -- attributes of what was sold, e.g. {"color": "blue"}
+    sale_id             INTEGER NOT NULL REFERENCES sales (sale_id),
+    product_id          TEXT NOT NULL REFERENCES products (product_id),
+    quantity            NUMERIC NOT NULL CHECK (quantity > 0),
+    unit                TEXT NOT NULL,
+    unit_price          NUMERIC NOT NULL,
+    price_source        TEXT NOT NULL,
+    discount_pct        NUMERIC DEFAULT 0,
+    cost_price_at_sale  NUMERIC NOT NULL,
+    variant             JSONB
 );
 
--- ---------------------------------------------------------------
--- Recording queue and review
--- ---------------------------------------------------------------
-CREATE TABLE recordings (
-    file_id           serial PRIMARY KEY,
-    file_path         text NOT NULL UNIQUE,
-    recorded_at       timestamptz,
-    status            text,                                    -- received, processing, done, failed, needs_review
-    duration_seconds  numeric(10,2),
-    issue             text,                                    -- reason when processing failed
-    attempts          integer DEFAULT 0,
-    raw_transcript    text,
-    error_log         jsonb NOT NULL DEFAULT '[]'::jsonb,
-    extracted_json    jsonb,
-    processed_at      timestamptz
-);
 
-ALTER TABLE sales
-    ADD CONSTRAINT sales_file_id_fkey
-    FOREIGN KEY (file_id) REFERENCES recordings(file_id);
+-- Review queue -------------------------------------------------------
 
 CREATE TABLE pending_customers (
-    pending_id        serial PRIMARY KEY,
-    status            text NOT NULL DEFAULT 'pending',         -- pending, resolved, discarded
-    problem           text,                                    -- why the customer needs review
-    customer          jsonb,                                   -- the whole customer with AI decisions
-    resolved_at       timestamptz,
-    resolved_sale_id  integer
+    pending_id        SERIAL PRIMARY KEY,
+    status            TEXT NOT NULL DEFAULT 'pending',
+    problem           TEXT NOT NULL,
+    customer          JSONB NOT NULL,
+    resolved_at       TIMESTAMPTZ,
+    resolved_sale_id  INTEGER,
+    error_log         JSONB NOT NULL DEFAULT '[]'::jsonb,
+    file_id           INTEGER REFERENCES recordings (file_id)
 );
-
--- ---------------------------------------------------------------
--- Stock
--- ---------------------------------------------------------------
-CREATE TABLE stock_movements (
-    movement_id  serial PRIMARY KEY,
-    product_id   text NOT NULL REFERENCES products(product_id),
-    moved_at     timestamptz NOT NULL DEFAULT now(),
-    qty_base     numeric NOT NULL,                             -- positive in, negative out
-    reason       text NOT NULL
-                 CHECK (reason IN ('purchase', 'sale', 'adjustment', 'return')),
-    ref_id       integer
-);
-
-CREATE VIEW current_stock AS
-SELECT product_id, sum(qty_base) AS on_hand
-FROM stock_movements
-GROUP BY product_id;
