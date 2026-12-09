@@ -2,16 +2,40 @@
 
 Speak a sale and it becomes a priced record in PostgreSQL. Built for my stationery shop.
 
-Python + Gemini + PostgreSQL pipeline with a review queue for orders the system can't match confidently.
+**Stack:** Python, Gemini, PostgreSQL, pandas.
+
+## The problem
+
+Most products in my shop have no barcode, and we can't afford a person just for the till. Typing every item by hand is slow, and customers are waiting. While packing an order, my hands are busy but I can still talk.
+
+So the idea is simple: say the order out loud while preparing it, and let the system write the sale into the database.
+
+## Example
+
+> "Customer is a wholesaler. Two dollar board markers, one piano xtreme pen, total 1000. Order end."
+
+<!-- Replace this block with a real test: the sentence you said, and the rows it produced in sale_items. -->
+
+| product | quantity | unit_price | price_source |
+|---|---|---|---|
+| ... | ... | ... | ... |
 
 ## How it works
 
-1. **Record**: press a key and speak the orders. The audio is saved and registered in the `recordings` table.
-2. **Extract**: Gemini turns the audio into structured customers and items.
-3. **Match**: Python shortlists catalog candidates for each item, then Gemini picks the exact product and fills its attributes (color, tip, etc.).
-4. **Price**: prices come from the catalog or from what was spoken. If a total paid was spoken, the discount is spread across items by profit share.
-5. **Save**: the sale and its items are stored in one database transaction.
-6. **Review**: customers that can't be matched, or that hit an error, go to a `pending_customers` queue and are fixed by hand.
+1. **Record.** Press a key and speak. The audio is saved and registered in the `recordings` table.
+2. **Extract.** Gemini turns the audio into structured customers and items: product words, quantity, unit, any spoken price, and any total paid. The result is stored, so a retry never pays for the AI call twice.
+3. **Match.** Python shortlists catalog candidates for each item by fuzzy keyword matching. Then Gemini chooses the exact product from that shortlist only, and fills in its attributes (color, tip, and so on) using values that exist in the catalog.
+4. **Price.** The price is the one spoken, or the catalog price (wholesale for wholesalers). Everything is converted to pieces. If a total paid was spoken, the discount is spread across the items by profit share.
+5. **Save.** The sale and all its items are written in one database transaction.
+6. **Review.** A customer that can't be matched with confidence, or that hits an error, goes to the `pending_customers` queue instead of the sales table. I fix it by hand and it is then saved as a normal sale.
+
+If the internet is down, the recording stays in the database as "received" and is processed later.
+
+## Design decisions
+
+- **Never guess.** A wrong sale in the books is worse than a slow one, so anything uncertain goes to the review queue.
+- **The AI only chooses from candidates.** It cannot invent a product or an attribute that isn't in the catalog.
+- **Save every step.** The raw recording, the extracted JSON, and every error are stored, so a failed recording can be resumed without starting over.
 
 ## Project structure
 
@@ -36,24 +60,37 @@ Python + Gemini + PostgreSQL pipeline with a review queue for orders the system 
    ```
 2. Copy `.env.example` to `.env` and set `MY_API_KEY` (Gemini) and `SHOP_DB_URL` (PostgreSQL connection URL).
 3. Create the tables by running the files in `sql/` against your database.
-4. Add products to the catalog. A sample is in `sample_data/products_sample.csv`.
+4. Add products to the catalog. A sample is in `sample_data/`.
 
 ## Usage
 
 1. Open `main.ipynb` and run the first cell. It starts the recorder and the worker.
-2. Press `x` to start recording. Press `x` once to stop and save, or twice quickly to stop and process immediately. Press `0` to shut down.
+2. Press the record key (default `x`) to start recording. Press it once to stop and save, or twice quickly to stop and process immediately. Press the shutdown key (default `0`) to shut down.
+
+   The keys and recorder settings can be changed in your `.env` file, so use whatever suits you:
+
+   | Setting | Default | Meaning |
+   |---|---|---|
+   | `RECORD_TOGGLE_KEY` | `x` | Starts and stops recording. Use a single character, or a key name such as `f9` or `space`. |
+   | `SHUTDOWN_KEY` | `0` | Stops the recorder and the worker. Must be different from the record key. |
+   | `DOUBLE_PRESS_WINDOW_SECONDS` | `1` | How quickly the second press must come to count as "process now". |
+   | `RECORDINGS_DIR` | see `config.py` | Folder where audio files are saved. Set this to a folder on your own computer. |
 3. To process recordings that are waiting, run `process_waiting()`.
 4. To fix customers in the review queue:
-   ```python
-   from pendings import show_pending, resolve_pending_customer
 
-   show_pending()                                    # shows the oldest pending customer with numbered fields
-   resolve_pending_customer(update_values=[(6, "DOL-BRD")])   # (field number, new value)
-   ```
+```python
+from pendings import show_pending, resolve_pending_customer
 
-## Status
+show_pending()                                   # shows the oldest pending customer, with numbered fields
+resolve_pending_customer(update_values=[(6, "your-product-id")])   # (field number, new value)
+```
 
-Working end to end. Planned next: Streamlit app, receipt printing, hands-free recording trigger.
+## Status and limitations
+
+- Working end to end on test recordings. No real sales have been recorded yet.
+- Needs an internet connection for Gemini.
+- Receipt and invoice printing is not built yet.
+- Planned next: Streamlit app, receipt printing, hands-free recording trigger.
 
 ## License
 
